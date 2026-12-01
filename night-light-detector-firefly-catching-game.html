@@ -1,0 +1,292 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>Night Light Detector</title>
+<style>
+  * { margin: 0; padding: 0; box-sizing: border-box; }
+  html, body { height: 100%; overflow: hidden; background: #05070f; }
+  body { font-family: system-ui, sans-serif; user-select: none; }
+  #game { display: block; width: 100vw; height: 100vh; cursor: none; }
+  #hud {
+    position: fixed; top: 12px; left: 12px; right: 12px;
+    display: flex; justify-content: space-between; align-items: flex-start;
+    color: #cfe3ff; pointer-events: none;
+    text-shadow: 0 0 8px rgba(80,140,255,.6);
+  }
+  .panel { background: rgba(10, 16, 40, .55); border: 1px solid rgba(120,160,255,.25);
+    border-radius: 10px; padding: 8px 14px; backdrop-filter: blur(4px); }
+  .panel b { color: #ffe98a; font-size: 18px; }
+  .panel span { display: block; font-size: 11px; letter-spacing: 1px; opacity: .7; }
+  #overlay {
+    position: fixed; inset: 0; display: flex; flex-direction: column;
+    align-items: center; justify-content: center; gap: 14px;
+    background: rgba(3,5,15,.75); color: #e8f0ff; text-align: center; cursor: default;
+  }
+  #overlay h1 { font-size: 34px; letter-spacing: 3px; color: #ffe98a;
+    text-shadow: 0 0 18px rgba(255,220,100,.7); }
+  #overlay p { max-width: 460px; line-height: 1.6; opacity: .85; font-size: 14px; }
+  #overlay button {
+    pointer-events: auto; cursor: pointer; font-size: 16px; padding: 10px 28px;
+    border-radius: 24px; border: 1px solid rgba(255,230,130,.6);
+    background: rgba(255,220,100,.12); color: #ffe98a; letter-spacing: 2px;
+  }
+  #overlay button:hover { background: rgba(255,220,100,.28); }
+  #overlay .best { color: #9fd0ff; font-size: 13px; letter-spacing: 1px; }
+  .hidden { display: none !important; }
+</style>
+</head>
+<body>
+<canvas id="game"></canvas>
+
+<div id="hud">
+  <div class="panel"><span>SCORE</span><b id="score">0</b></div>
+  <div class="panel" style="text-align:center"><span>TIME</span><b id="time">60</b></div>
+  <div class="panel" style="text-align:right"><span>COMBO</span><b id="combo">x1</b></div>
+</div>
+
+<div id="overlay">
+  <h1>NIGHT LIGHT DETECTOR</h1>
+  <p>The stars are shining and the night insects are hiding in the dark.<br>
+     Move your light detector with the mouse. When a firefly glows, click it to catch it.<br>
+     Catch glowing fireflies quickly to build a combo. Golden fireflies are worth more!</p>
+  <button id="startBtn">START NIGHT</button>
+  <div class="best" id="bestLine"></div>
+</div>
+
+<script>
+(() => {
+  const canvas = document.getElementById('game');
+  const ctx = canvas.getContext('2d');
+  let W = 0, H = 0;
+  function resize() {
+    W = canvas.width = window.innerWidth;
+    H = canvas.height = window.innerHeight;
+    makeStars();
+  }
+  window.addEventListener('resize', resize);
+
+  // ---------- Stars ----------
+  let stars = [];
+  function makeStars() {
+    stars = [];
+    const n = Math.floor(W * H / 3500);
+    for (let i = 0; i < n; i++) {
+      stars.push({
+        x: Math.random() * W, y: Math.random() * H * 0.9,
+        r: Math.random() * 1.4 + 0.3,
+        phase: Math.random() * Math.PI * 2,
+        speed: 0.5 + Math.random() * 1.5
+      });
+    }
+  }
+
+  // ---------- Fireflies ----------
+  const MAX_FLIES = 8;
+  let flies = [];
+  function spawnFly() {
+    const golden = Math.random() < 0.18;
+    flies.push({
+      x: Math.random() * W, y: Math.random() * H,
+      vx: (Math.random() - 0.5) * 1.6, vy: (Math.random() - 0.5) * 1.6,
+      phase: Math.random() * Math.PI * 2,
+      blinkSpeed: 1.2 + Math.random() * 1.6,
+      r: golden ? 9 : 7,
+      golden,
+      wander: Math.random() * 100
+    });
+  }
+
+  // ---------- Game state ----------
+  let running = false, score = 0, combo = 1, timeLeft = 60, lastTick = 0;
+  let mouse = { x: W / 2, y: H / 2 };
+  let particles = [];
+  let best = +(localStorage.getItem('nld_best') || 0);
+
+  const scoreEl = document.getElementById('score');
+  const timeEl = document.getElementById('time');
+  const comboEl = document.getElementById('combo');
+  const overlay = document.getElementById('overlay');
+  const startBtn = document.getElementById('startBtn');
+  const bestLine = document.getElementById('bestLine');
+
+  function showBest() {
+    bestLine.textContent = best > 0 ? 'BEST NIGHT: ' + best + ' fireflies' : '';
+  }
+  showBest();
+
+  canvas.addEventListener('mousemove', e => { mouse.x = e.clientX; mouse.y = e.clientY; });
+  canvas.addEventListener('click', e => tryCatch(e.clientX, e.clientY));
+  canvas.addEventListener('touchstart', e => {
+    const t = e.touches[0];
+    mouse.x = t.clientX; mouse.y = t.clientY;
+    tryCatch(t.clientX, t.clientY);
+    e.preventDefault();
+  }, { passive: false });
+
+  function tryCatch(x, y) {
+    if (!running) return;
+    for (let i = flies.length - 1; i >= 0; i--) {
+      const f = flies[i];
+      const glow = (Math.sin(f.phase) + 1) / 2; // 0..1
+      if (glow > 0.55) {
+        const d = Math.hypot(f.x - x, f.y - y);
+        if (d < 34) {
+          burst(f.x, f.y, f.golden ? '#ffd75e' : '#b7ff6e');
+          score += (f.golden ? 3 : 1) * combo;
+          combo = Math.min(combo + 1, 8);
+          flies.splice(i, 1);
+          scoreEl.textContent = score;
+          comboEl.textContent = 'x' + combo;
+          return;
+        }
+      }
+    }
+    combo = 1;
+    comboEl.textContent = 'x1';
+  }
+
+  function burst(x, y, color) {
+    for (let i = 0; i < 14; i++) {
+      const a = Math.random() * Math.PI * 2, s = 1 + Math.random() * 3;
+      particles.push({ x, y, vx: Math.cos(a) * s, vy: Math.sin(a) * s, life: 1, color });
+    }
+  }
+
+  function startGame() {
+    running = true; score = 0; combo = 1; timeLeft = 60;
+    flies = []; particles = [];
+    for (let i = 0; i < 5; i++) spawnFly();
+    scoreEl.textContent = '0'; comboEl.textContent = 'x1'; timeEl.textContent = '60';
+    overlay.classList.add('hidden');
+    lastTick = performance.now();
+  }
+  startBtn.addEventListener('click', startGame);
+
+  function endGame() {
+    running = false;
+    if (score > best) { best = score; localStorage.setItem('nld_best', best); }
+    showBest();
+    document.querySelector('#overlay h1').textContent = 'NIGHT OVER';
+    startBtn.textContent = 'PLAY AGAIN';
+    overlay.classList.remove('hidden');
+  }
+
+  // ---------- Loop ----------
+  function loop(t) {
+    requestAnimationFrame(loop);
+    const dt = Math.min((t - lastTick) / 1000, 0.05);
+    lastTick = t;
+
+    // sky
+    const g = ctx.createLinearGradient(0, 0, 0, H);
+    g.addColorStop(0, '#04060f');
+    g.addColorStop(0.7, '#0a1024');
+    g.addColorStop(1, '#101a33');
+    ctx.fillStyle = g;
+    ctx.fillRect(0, 0, W, H);
+
+    // stars twinkle
+    for (const s of stars) {
+      const tw = 0.35 + 0.65 * (0.5 + 0.5 * Math.sin(s.phase + t / 1000 * s.speed));
+      ctx.globalAlpha = tw;
+      ctx.fillStyle = '#dfe9ff';
+      ctx.beginPath();
+      ctx.arc(s.x, s.y, s.r, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    ctx.globalAlpha = 1;
+
+    if (running) {
+      timeLeft -= dt;
+      if (timeLeft <= 0) { timeLeft = 0; timeEl.textContent = '0'; endGame(); }
+      else timeEl.textContent = Math.ceil(timeLeft);
+
+      while (flies.length < MAX_FLIES && Math.random() < 0.02) spawnFly();
+
+      for (const f of flies) {
+        f.wander += dt;
+        f.vx += Math.sin(f.wander * 1.7) * 0.05;
+        f.vy += Math.cos(f.wander * 1.3) * 0.05;
+        const sp = Math.hypot(f.vx, f.vy), max = 1.8;
+        if (sp > max) { f.vx *= max / sp; f.vy *= max / sp; }
+        f.x += f.vx; f.y += f.vy;
+        if (f.x < 10 || f.x > W - 10) f.vx *= -1;
+        if (f.y < 10 || f.y > H - 10) f.vy *= -1;
+        f.phase += f.blinkSpeed * dt;
+
+        const glow = (Math.sin(f.phase) + 1) / 2;
+        const base = f.golden ? '255,215,90' : '150,255,110';
+        // insect body (visible when dim)
+        ctx.fillStyle = 'rgba(40,55,40,0.9)';
+        ctx.beginPath();
+        ctx.ellipse(f.x, f.y, f.r * 0.7, f.r * 0.45, f.vx, 0, Math.PI * 2);
+        ctx.fill();
+        // glow
+        const rg = ctx.createRadialGradient(f.x, f.y, 0, f.x, f.y, f.r * 4 * (0.4 + glow));
+        rg.addColorStop(0, 'rgba(' + base + ',' + (glow * 0.95) + ')');
+        rg.addColorStop(1, 'rgba(' + base + ',0)');
+        ctx.fillStyle = rg;
+        ctx.beginPath();
+        ctx.arc(f.x, f.y, f.r * 4 * (0.4 + glow), 0, Math.PI * 2);
+        ctx.fill();
+      }
+    } else {
+      // idle: a few decorative fireflies behind overlay
+      for (const f of flies) {
+        f.phase += f.blinkSpeed * dt * 0.5;
+        const glow = (Math.sin(f.phase) + 1) / 2;
+        const base = f.golden ? '255,215,90' : '150,255,110';
+        const rg = ctx.createRadialGradient(f.x, f.y, 0, f.x, f.y, f.r * 3 * glow);
+        rg.addColorStop(0, 'rgba(' + base + ',' + glow * 0.7 + ')');
+        rg.addColorStop(1, 'rgba(' + base + ',0)');
+        ctx.fillStyle = rg;
+        ctx.beginPath();
+        ctx.arc(f.x, f.y, f.r * 3 * glow, 0, Math.PI * 2);
+        ctx.fill();
+      }
+      if (flies.length < 4 && Math.random() < 0.05) spawnFly();
+    }
+
+    // particles
+    for (let i = particles.length - 1; i >= 0; i--) {
+      const p = particles[i];
+      p.x += p.vx; p.y += p.vy; p.vy += 0.03; p.life -= dt * 1.6;
+      if (p.life <= 0) { particles.splice(i, 1); continue; }
+      ctx.globalAlpha = p.life;
+      ctx.fillStyle = p.color;
+      ctx.beginPath();
+      ctx.arc(p.x, p.y, 2, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    ctx.globalAlpha = 1;
+
+    // detector light (follows mouse)
+    if (running) {
+      const lg = ctx.createRadialGradient(mouse.x, mouse.y, 0, mouse.x, mouse.y, 90);
+      lg.addColorStop(0, 'rgba(160,200,255,0.22)');
+      lg.addColorStop(1, 'rgba(160,200,255,0)');
+      ctx.fillStyle = lg;
+      ctx.beginPath();
+      ctx.arc(mouse.x, mouse.y, 90, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.strokeStyle = 'rgba(180,215,255,0.8)';
+      ctx.lineWidth = 1.5;
+      ctx.beginPath();
+      ctx.arc(mouse.x, mouse.y, 26, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.fillStyle = 'rgba(220,240,255,0.9)';
+      ctx.beginPath();
+      ctx.arc(mouse.x, mouse.y, 3, 0, Math.PI * 2);
+      ctx.fill();
+    }
+  }
+
+  resize();
+  for (let i = 0; i < 3; i++) spawnFly();
+  requestAnimationFrame(t => { lastTick = t; loop(t); });
+})();
+</script>
+</body>
+</html>
