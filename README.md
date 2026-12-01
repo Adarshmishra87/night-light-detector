@@ -13,7 +13,6 @@ detector to catch the fireflies while they glow!
 
 ## ▶️ Play Online
 Play instantly at: https://adarshmishra87.github.io/night-light-detector/
-
 ## 💻 Run Offline
 Just download `index.html` and double-click it. No internet, no install,
 no dependencies needed.
